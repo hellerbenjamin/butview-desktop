@@ -96,6 +96,9 @@ async function start(answer) {
   state.key = null;
   known(answer);
   if (answer.repository) {
+    // A repository with many worktrees takes a moment.
+    $('list').replaceChildren();
+    page.replaceChildren(el('p', { class: 'empty' }, `Reading ${answer.repository.name}…`));
     await refresh();
     return;
   }
@@ -103,7 +106,7 @@ async function start(answer) {
   $('list').replaceChildren();
   page.replaceChildren(el('div', { class: 'intro' }, el('div', {},
     el('h1', {}, 'Open a project'),
-    el('p', {}, 'Pick a folder with a git repository in it. With a GitButler workspace you see its branches, commits and worktrees.'),
+    el('p', {}, 'Pick a folder with a git repository in it. You see its worktrees and commits, and with GitButler every applied branch.'),
     el('p', {}, el('button', { class: 'action', onclick: pick }, 'Open folder…')))));
 }
 
