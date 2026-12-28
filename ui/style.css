@@ -100,6 +100,11 @@ button.row:hover, .head:hover { background: var(--hover); }
 .detail { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
 .failing { color: var(--del); }
 .pending { color: var(--mod); }
+.pull { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.pull.open { color: var(--add); }
+.pull.merged { color: var(--keyword); }
+.pull.closed { color: var(--del); }
+.meta .pull { font-size: inherit; }
 .tree { flex: none; display: flex; flex-direction: column; gap: 2px; }
 .tree.open { padding-bottom: 10px; }
 .stack { margin-top: 12px; }
@@ -115,7 +120,7 @@ button.row:hover, .head:hover { background: var(--hover); }
 .tree.active .commit { color: var(--text); }
 .commit .text { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .conflict .detail { color: var(--del); }
-.aside { flex: none; padding: 4px 8px 4px 28px; font-size: 13px; color: var(--muted); }
+.aside { flex: none; display: flex; gap: 8px; padding: 4px 8px 4px 28px; font-size: 13px; color: var(--muted); }
 .folder { flex: none; padding: 8px 8px 2px 28px; font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file { min-height: 32px; padding-left: 28px; gap: 8px; }
 .file.reading { background: var(--hover); }

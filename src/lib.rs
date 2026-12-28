@@ -2,4 +2,5 @@
 //! and tried without one.
 
 pub mod projects;
+pub mod pulls;
 pub mod reader;

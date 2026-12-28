@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::projects::{Project, Projects};
+use crate::pulls;
 use butview_core::diff::{self, FileDiff, Fnv, Kind, LARGE_FILE, Line, Status};
 use butview_core::git::{self, Options, Result, Side, Spec};
 use butview_core::highlight::{Class, Classifier, Colors, FileColors};
@@ -36,6 +37,8 @@ pub enum Request {
     },
     /// Branches, commits and worktrees, read again.
     Workspace,
+    /// The pull request of each branch, null when GitHub cannot be asked.
+    Pulls,
     /// The diff of one row of the workspace.
     #[serde(rename_all = "camelCase")]
     Diff {
@@ -188,6 +191,7 @@ impl Reader {
                 Ok(self.start())
             }
             Request::Workspace => self.workspace(),
+            Request::Pulls => Ok(json!(self.root().and_then(pulls::read))),
             Request::Diff {
                 key,
                 context,

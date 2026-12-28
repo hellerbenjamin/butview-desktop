@@ -12,8 +12,9 @@ use std::process::{Command, ExitCode, Stdio};
 use std::sync::{Mutex, PoisonError};
 
 use butview_core::state_dir;
+use butview_desktop::pulls;
 use butview_desktop::reader::{Reader, Request};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
@@ -45,6 +46,11 @@ fn ask(
         // Slow, so the reader is let go of first.
         let painting = lock().painting(load, file);
         return Ok(painting.map_or(Value::Null, |p| p.paint()));
+    }
+    if matches!(request, Request::Pulls) {
+        // Waits for GitHub, which nothing else should.
+        let root = lock().root().map(Path::to_path_buf);
+        return Ok(json!(root.and_then(|root| pulls::read(&root))));
     }
     let names_window = matches!(request, Request::Start | Request::Open { .. });
     let answer = lock().answer(request)?;

@@ -30,6 +30,9 @@ const state = {
   ignoreWhitespace: false,
   filter: '',
   empties: false,
+  /** The pull request of each branch, and when they were asked for. */
+  pulls: {},
+  pulled: 0,
   /** The workspace list as it is drawn. */
   items: [],
   /** Branches opened or closed, by key, and which of those were by hand. */
@@ -99,6 +102,8 @@ async function start(answer) {
   state.diff = null;
   state.key = null;
   state.items = [];
+  state.pulls = {};
+  state.pulled = 0;
   known(answer);
   recall();
   if (answer.repository) {
@@ -106,6 +111,7 @@ async function start(answer) {
     $('list').replaceChildren();
     page.replaceChildren(el('p', { class: 'empty' }, `Reading ${answer.repository.name}…`));
     await refresh();
+    pull();
     return;
   }
   $('base').textContent = '';
@@ -223,6 +229,34 @@ function refresh() {
     $('base').textContent = workspace.base ? `compared with ${workspace.base}` : '';
     await load(workspace.selected);
   });
+}
+
+/** Asked for after the rest, since GitHub takes a moment and may not answer. */
+async function pull() {
+  const path = state.repository?.path;
+  // GitButler says so itself.
+  if (!path || !state.workspace || state.workspace.gitbutler || Date.now() - state.pulled < 60000) {
+    return;
+  }
+  state.pulled = Date.now();
+  const pulls = await ask({ ask: 'pulls' }).catch(() => null);
+  if (!pulls || path !== state.repository?.path) {
+    return;
+  }
+  state.pulls = pulls;
+  drawList();
+  if (state.diff) {
+    drawTotals();
+  }
+}
+
+function pullOf(branch, words = false) {
+  const found = state.pulls[branch];
+  if (!found) {
+    return null;
+  }
+  const label = `Pull request ${found.number}, ${found.state}`;
+  return el('span', { class: `pull ${found.state}`, title: label, 'aria-label': label }, `#${found.number}${words ? ` ${found.state}` : ''}`);
 }
 
 let wanted = null;
@@ -427,7 +461,7 @@ function drawItem(item) {
     return el('div', { class: `tree${state.empties ? ' open' : ''}` },
       el('button', { class: 'row muted empties', 'aria-expanded': String(state.empties), 'data-focus': 'empties', title: item.empties.detail, onclick: () => { state.empties = !state.empties; drawList(); } },
         chevron(), el('span', { class: 'cut' }, item.empties.title)),
-      state.empties ? item.rows.map((row) => el('div', { class: 'aside cut', title: row.detail }, row.title)) : null);
+      state.empties ? item.rows.map((row) => el('div', { class: 'aside', title: row.detail }, el('span', { class: 'cut' }, row.title), pullOf(row.detail, true))) : null);
   }
   return item.row ? drawRow(item.row) : drawTree(item);
 }
@@ -462,6 +496,7 @@ function drawTree(tree) {
     el('span', { class: 'cut' }, at ? el('span', { class: 'prefix' }, tree.title.slice(0, at)) : null, tree.title.slice(at)),
     // What is closed should not hide that there is work to commit.
     !open && changes ? el('span', { title: `${changes} uncommitted` }, ring(`${changes} uncommitted`)) : null,
+    pullOf(tree.title),
     branch?.detail ? el('span', { class: 'detail' }, branch.detail) : null,
     checks ? el('span', { class: `detail ${branch.checks}`, 'aria-label': branch.checks === 'passing' ? 'checks passed' : null }, checks) : null,
     commits ? el('span', { class: 'detail', 'aria-label': commits === 1 ? '1 commit' : `${commits} commits` }, String(commits)) : null);
@@ -550,6 +585,7 @@ function drawTotals() {
   const lane = facts.at(-1)?.startsWith('in ') ? facts.pop().slice(3) : facts.shift();
   page.querySelector('.meta').replaceChildren(...[
     lane ? el('span', {}, lane) : null,
+    pullOf(trees().find((tree) => holds(tree, state.key))?.title, true),
     files.length ? el('span', {}, files.length === 1 ? '1 file' : `${files.length} files`) : null,
     files.length ? counts(sum('added'), sum('removed')) : null,
     ...facts.map((fact) => el('span', {}, fact)),
@@ -944,7 +980,7 @@ const KEYS = [
   [['b'], 'b', 'Hide or show the workspace', () => showList($('workspace').hidden)],
   [['>'], '>', 'Wider workspace', () => setWidth($('workspace').offsetWidth + 24)],
   [['<'], '<', 'Narrower workspace', () => setWidth($('workspace').offsetWidth - 24)],
-  [['r'], 'r', 'Read everything again', () => { notice('Refreshed'); refresh(); }],
+  [['r'], 'r', 'Read everything again', () => { notice('Refreshed'); state.pulled = 0; refresh().then(pull); }],
   [['?'], '?', 'Show or hide this help', help],
 ];
 
@@ -1056,6 +1092,7 @@ async function check() {
     if (await ask({ ask: 'changed' })) {
       await refresh();
     }
+    pull();
   } catch {
     // The repository may be busy, the next check says more.
   } finally {
