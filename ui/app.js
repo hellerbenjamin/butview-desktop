@@ -1,4 +1,4 @@
-// The window. Everything it shows comes from `Reader` in core/src/reader.rs.
+// The window. Everything it shows comes from `Reader` in src/reader.rs.
 
 const tauri = window.__TAURI__?.core;
 /** `butviewAsk` stands in for the app when the page is opened in a browser. */

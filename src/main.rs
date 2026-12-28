@@ -1,4 +1,4 @@
-//! butview in a window. What it shows comes from `butview_core::reader`, and
+//! butview in a window. What it shows comes from `reader.rs`, and
 //! what it looks like from the files in `ui`.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::{Mutex, PoisonError};
 
-use butview_core::reader::{Reader, Request};
 use butview_core::state_dir;
+use butview_desktop::reader::{Reader, Request};
 use serde_json::Value;
 use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
