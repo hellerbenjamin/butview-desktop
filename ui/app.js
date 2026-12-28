@@ -23,11 +23,18 @@ const state = {
   diff: null,
   key: null,
   view: kept('view', 'unified'),
+  /** What an open branch lists: its changed files, or its commits. */
+  list: kept('list', 'files'),
   theme: kept('theme', matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'),
   context: 2,
   ignoreWhitespace: false,
   filter: '',
   empties: false,
+  /** The workspace list as it is drawn. */
+  items: [],
+  /** Branches opened or closed, by key, and which of those were by hand. */
+  open: new Map(),
+  byHand: new Map(),
   reading: null,
 };
 
@@ -49,17 +56,14 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
-function chevron() {
+function icon(name, size, path, props = '') {
   const holder = el('span');
-  holder.innerHTML = '<svg class="chevron" aria-hidden="true" width="12" height="12" viewBox="0 0 12 12"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg>';
+  holder.innerHTML = `<svg class="${name}" ${props || 'aria-hidden="true"'} width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">${path}</svg>`;
   return holder.firstChild;
 }
 
-/** A name cut in the middle, since the end is what tells long ones apart. */
-function ends(name, ...after) {
-  const at = name.length > 24 ? name.length - 12 : name.length;
-  return el('span', { class: 'ends' }, el('span', {}, name.slice(0, at)), el('span', {}, name.slice(at)), after);
-}
+const chevron = () => icon('chevron', 12, '<path d="m4.5 3 3 3-3 3"/>');
+const ring = (label) => icon('ring', 12, '<circle cx="6" cy="6" r="4.5"/>', label ? `role="img" aria-label="${label}"` : '');
 
 function counts(added, removed) {
   return el('span', { class: 'counts' },
@@ -94,7 +98,9 @@ async function start(answer) {
   state.workspace = null;
   state.diff = null;
   state.key = null;
+  state.items = [];
   known(answer);
+  recall();
   if (answer.repository) {
     // A repository with many worktrees takes a moment.
     $('list').replaceChildren();
@@ -210,6 +216,7 @@ function refresh() {
   return inTurn(async () => {
     const workspace = await ask({ ask: 'workspace' });
     state.workspace = workspace;
+    state.items = arrange(workspace.rows);
     if (workspace.warning) {
       notice(workspace.warning);
     }
@@ -222,6 +229,7 @@ let wanted = null;
 function select(key) {
   wanted = key;
   state.key = key;
+  reveal(key);
   drawList();
   if (narrow()) {
     showList(false);
@@ -260,6 +268,9 @@ async function load(key) {
   }
   state.diff = diff;
   state.key = diff.key;
+  if (before?.key !== diff.key) {
+    reveal(diff.key);
+  }
   state.reading = null;
   drawPage();
   if (place) {
@@ -285,67 +296,205 @@ const shown = (file) => {
   });
 };
 
-function drawList() {
-  const groups = [];
-  let lane;
-  let group = null;
-  for (const row of state.workspace?.rows ?? []) {
+/** Puts the rows of each branch together. */
+function arrange(rows) {
+  const items = [];
+  let worktree = false;
+  let tree = null;
+  let empties = null;
+  let apart = false;
+  for (const row of rows) {
     if (row.icon === 'gap') {
-      group = null;
-      lane = undefined;
+      tree = null;
+      apart = true;
       continue;
     }
-    if (row.icon === 'empty' && !state.empties) {
-      continue;
+    if (row.icon === 'heading') {
+      worktree = row.title === 'Worktrees';
+      items.push({ heading: row.title, worktree });
+    } else if (row.icon === 'empties') {
+      empties = { empties: row, rows: [] };
+      items.push(empties);
+    } else if (row.icon === 'empty') {
+      empties.rows.push(row);
+    } else if (row.icon === 'note') {
+      const place = row.title.match(/^in (.+)$/)?.[1];
+      const older = row.title.match(/^and (\d+) older$/)?.[1];
+      if (tree && !tree.title && place) {
+        tree.title = place;
+      } else {
+        tree?.notes.push(row.title);
+        tree.more += Number(older ?? 0);
+      }
+    } else if (row.icon === 'branch' || (row.lane !== null && !tree)) {
+      const branch = row.icon === 'branch' ? row : null;
+      tree = { key: `tree:${row.key}`, branch, title: branch?.title, worktree, apart: apart && !worktree, rows: branch ? [] : [row], notes: [], more: 0 };
+      items.push(tree);
+    } else if (tree) {
+      tree.rows.push(row);
+    } else {
+      items.push({ row });
     }
-    if (!group) {
-      group = el('div');
-      groups.push(group);
-    }
-    if (row.lane !== lane || !group.lastChild) {
-      lane = row.lane;
-      group.append(el('div', { class: lane === null ? 'lane' : 'lane line', 'data-lane': lane }));
-    }
-    group.lastChild.append(...drawRow(row));
+    apart = false;
   }
+  return items;
+}
+
+const trees = () => state.items.filter((item) => item.rows && item.key);
+const holds = (tree, key) => tree.branch?.key === key || tree.rows.some((row) => row.key === key);
+const byCommit = (tree) => tree.rows.filter((row) => row.icon !== 'uncommitted');
+/** A commit can only be on screen among the others. */
+const listOf = (tree) => (byCommit(tree).some((row) => row.key === state.key) ? 'commits' : state.list);
+function isOpen(tree) {
+  if (listOf(tree) === 'files') {
+    // Only the files of what is being read are known.
+    return holds(tree, state.key) && state.open.get(tree.key) !== false;
+  }
+  // A repository can have a lot of worktrees, and only a few applied branches.
+  return state.open.get(tree.key) ?? !tree.worktree;
+}
+
+/** What was opened and closed by hand is remembered for each project. */
+function recall() {
+  try {
+    state.byHand = new Map(Object.entries(JSON.parse(kept(`open:${state.repository?.path}`, '{}'))));
+  } catch {
+    state.byHand = new Map();
+  }
+  state.open = new Map(state.byHand);
+}
+
+function reveal(key) {
+  const tree = trees().find((each) => holds(each, key));
+  if (tree) {
+    state.open.set(tree.key, true);
+  }
+}
+
+function setOpen(some, open) {
+  for (const tree of some) {
+    state.open.set(tree.key, open);
+    state.byHand.set(tree.key, open);
+  }
+  // Branches that are gone are forgotten here.
+  const known = trees().filter((tree) => state.byHand.has(tree.key)).map((tree) => [tree.key, state.byHand.get(tree.key)]);
+  localStorage.setItem(`open:${state.repository.path}`, JSON.stringify(Object.fromEntries(known)));
+  drawList();
+}
+
+function drawChoice() {
+  for (const button of $('choice').children) {
+    button.setAttribute('aria-pressed', String(button.dataset.list === state.list));
+  }
+}
+
+function setList(list) {
+  state.list = list;
+  localStorage.setItem('list', list);
+  drawChoice();
+  const tree = trees().find((each) => holds(each, state.key));
+  if (list === 'files' && tree?.branch?.readable && tree.branch.key !== state.key) {
+    select(tree.branch.key);
+    return;
+  }
+  if (tree) {
+    state.open.set(tree.key, true);
+  }
+  drawList();
+}
+
+function drawList() {
   const list = $('list');
   const top = list.scrollTop;
   const focused = document.activeElement?.dataset?.focus;
-  list.replaceChildren(...groups);
+  list.replaceChildren(...state.items.flatMap(drawItem));
   list.scrollTop = top;
   if (focused) {
     [...list.querySelectorAll('[data-focus]')].find((node) => node.dataset.focus === focused)?.focus({ preventScroll: true });
   }
 }
 
-function drawRow(row) {
-  if (row.icon === 'heading') {
-    return [el('div', { class: 'heading' }, row.title)];
+function drawItem(item) {
+  if (item.heading) {
+    const all = item.worktree && state.list === 'commits' ? trees().filter((tree) => tree.worktree) : [];
+    const open = all.every(isOpen);
+    // The one being read stays open.
+    const change = open ? all.filter((tree) => !holds(tree, state.key)) : all;
+    return el('div', { class: 'heading' }, el('h2', {}, item.heading),
+      all.length ? el('button', { 'data-focus': 'all', onclick: () => setOpen(change, !open) }, open ? 'Collapse all' : 'Expand all') : null);
   }
-  if (row.icon === 'note') {
-    return [el('div', { class: 'row muted', style: 'padding-left: 32px' }, el('span', { class: 'cut' }, row.title))];
+  if (item.empties) {
+    return el('div', { class: `tree${state.empties ? ' open' : ''}` },
+      el('button', { class: 'row muted empties', 'aria-expanded': String(state.empties), 'data-focus': 'empties', title: item.empties.detail, onclick: () => { state.empties = !state.empties; drawList(); } },
+        chevron(), el('span', { class: 'cut' }, item.empties.title)),
+      state.empties ? item.rows.map((row) => el('div', { class: 'aside cut', title: row.detail }, row.title)) : null);
   }
-  if (row.icon === 'empties') {
-    return [el('button', { class: 'row muted', 'aria-expanded': String(state.empties), title: row.detail, onclick: () => { state.empties = !state.empties; drawList(); } },
-      el('span', { class: 'cut' }, `${row.title}: ${row.detail}`))];
-  }
-  const checks = { failing: 'checks failing', pending: 'checks running', passing: '✓' }[row.checks];
-  const parts = [
-    row.icon === 'empty' ? null : el('span', { class: 'dot' }),
-    row.icon === 'branch' ? ends(row.title) : el('span', { class: 'cut' }, row.title),
-    row.detail ? el('span', { class: 'detail' }, row.detail) : null,
-    checks ? el('span', { class: `detail ${row.checks}`, 'aria-label': row.checks === 'passing' ? 'checks passed' : null }, checks) : null,
+  return item.row ? drawRow(item.row) : drawTree(item);
+}
+
+function drawTree(tree) {
+  const { branch } = tree;
+  const open = isOpen(tree);
+  const current = Boolean(branch) && branch.key === state.key;
+  const active = holds(tree, state.key);
+  const list = listOf(tree);
+  const read = () => select(branch?.readable ? branch.key : tree.rows[0].key);
+  const toggle = () => {
+    if (list === 'files' && !active) {
+      read();
+    } else {
+      setOpen([tree], !open);
+    }
+  };
+  const at = tree.title.lastIndexOf('/') + 1;
+  const commits = byCommit(tree).length + tree.more;
+  const changes = tree.rows.find((row) => row.icon === 'uncommitted')?.detail;
+  const checks = { failing: 'checks failing', pending: 'checks running', passing: '✓' }[branch?.checks];
+  // The name opens the diff of the whole branch, and closes it again.
+  const press = () => {
+    if (branch?.readable ? current && open : active || list === 'commits') {
+      toggle();
+    } else {
+      read();
+    }
+  };
+  const name = el('button', { class: 'row branch', title: tree.title, 'data-focus': tree.key, 'aria-current': current ? 'true' : null, onclick: press },
+    el('span', { class: 'cut' }, at ? el('span', { class: 'prefix' }, tree.title.slice(0, at)) : null, tree.title.slice(at)),
+    // What is closed should not hide that there is work to commit.
+    !open && changes ? el('span', { title: `${changes} uncommitted` }, ring(`${changes} uncommitted`)) : null,
+    branch?.detail ? el('span', { class: 'detail' }, branch.detail) : null,
+    checks ? el('span', { class: `detail ${branch.checks}`, 'aria-label': branch.checks === 'passing' ? 'checks passed' : null }, checks) : null,
+    commits ? el('span', { class: 'detail', 'aria-label': commits === 1 ? '1 commit' : `${commits} commits` }, String(commits)) : null);
+  return el('div', { class: `tree${open ? ' open' : ''}${active ? ' active' : ''}${tree.apart ? ' stack' : ''}` },
+    el('div', { class: `head${current ? ' on' : active && !open ? ' inside' : ''}` },
+      el('button', { class: 'fold', 'aria-expanded': String(open), 'aria-label': `Commits of ${tree.title}`, 'data-focus': `fold:${tree.key}`, onclick: toggle }, chevron()), name),
+    open ? drawInside(tree, list, current) : null);
+}
+
+function drawInside(tree, list, current) {
+  const rows = list === 'commits' ? tree.rows : tree.rows.filter((row) => row.icon === 'uncommitted');
+  return [
+    ...rows.flatMap(drawRow),
+    ...(list === 'commits' ? tree.notes.map((note) => el('div', { class: 'aside' }, note)) : []),
+    ...(list === 'files' && current ? drawFiles() : []),
   ];
-  if (!row.readable) {
-    return [el('div', { class: `row ${row.icon}` }, parts)];
-  }
+}
+
+function drawRow(row) {
   const current = row.key === state.key;
-  const button = el('button', { class: `row ${row.icon}`, title: row.title, 'data-focus': row.key, 'aria-current': current ? 'true' : null, onclick: () => select(row.key) }, parts);
-  // Until the new diff is read, the files still belong to the last one.
-  return current && state.diff?.key === row.key ? [button, ...drawFiles()] : [button];
+  const commit = row.icon === 'commit' || row.icon === 'conflict';
+  const button = el('button', { class: `row ${row.icon}${commit ? ' commit' : ''}`, title: row.title, 'data-focus': row.key, 'aria-current': current ? 'true' : null, onclick: () => select(row.key) },
+    row.icon === 'uncommitted' ? ring() : null,
+    el('span', { class: commit ? 'text' : 'cut' }, row.title),
+    row.detail ? el('span', { class: 'detail' }, row.detail) : null);
+  return current ? [button, ...drawFiles()] : [button];
 }
 
 function drawFiles() {
+  // Until the new diff is read, the files still belong to the last one.
+  if (state.diff?.key !== state.key) {
+    return [];
+  }
   const files = state.diff.files.filter(shown);
   if (!files.length && state.filter) {
     return [el('div', { class: 'folder' }, 'No file matches')];
@@ -364,9 +513,10 @@ function drawFiles() {
     }
     const twin = !grouped && names.get(file.name) > 1 && file.dir;
     out.push(el('button', { class: `row file${file.viewed ? ' seen' : ''}${file === state.reading ? ' reading' : ''}`, title: file.path, 'data-focus': `file:${file.path}`, onclick: () => { if (narrow()) { showList(false); } goTo(file); } },
-      el('span', { class: `mark ${file.viewed ? 'seen' : file.status}`, 'aria-label': file.viewed ? 'viewed' : file.status }, file.viewed ? '✓' : file.status[0].toUpperCase()),
-      ends(file.name),
+      el('span', { class: `mark ${file.status}`, title: file.status, 'aria-label': file.status }, file.status[0].toUpperCase()),
+      el('span', { class: 'cut' }, file.name),
       twin ? el('span', { class: 'detail' }, file.dir) : null,
+      file.viewed ? icon('check', 14, '<path d="m3 7.5 2.7 2.7L11 4.5"/>', 'role="img" aria-label="viewed"') : null,
       counts(file.added, file.removed)));
   }
   return out;
@@ -380,12 +530,11 @@ function drawPage() {
   watcher.disconnect();
   page.replaceChildren(
     el('div', { class: 'intro' },
-      el('div', {},
-        el('h1', {}, diff.title),
-        paragraphs.map((text) => el('p', {}, text)),
-        diff.about ? el('p', { class: 'quiet' }, diff.about) : null,
-        trailers.length ? el('p', { class: 'quiet' }, trailers.join('\n')) : null),
-      el('div', { class: 'counts' })),
+      el('div', { class: 'top' },
+        el('div', {}, el('h1', {}, diff.title), el('div', { class: 'meta' })),
+        el('div', { class: 'progress' })),
+      paragraphs.map((text) => el('p', {}, text)),
+      trailers.length ? el('p', { class: 'quiet' }, trailers.join('\n')) : null),
     ...diff.files.map(drawFile),
     el('p', { class: 'empty', id: 'nothing' }));
   drawTotals();
@@ -393,11 +542,22 @@ function drawPage() {
 }
 
 function drawTotals() {
-  const { files } = state.diff;
+  const { files, about } = state.diff;
   const sum = (name) => files.reduce((total, file) => total + file[name], 0);
-  page.querySelector('.intro > .counts').replaceChildren(
-    files.length ? el('span', {}, `${files.filter((f) => f.viewed).length} of ${files.length} viewed`) : '',
-    ...counts(sum('added'), sum('removed')).childNodes);
+  const seen = files.filter((file) => file.viewed).length;
+  const facts = (about ?? '').split(' · ').filter(Boolean);
+  // Where a commit is comes before who made it and when.
+  const lane = facts.at(-1)?.startsWith('in ') ? facts.pop().slice(3) : facts.shift();
+  page.querySelector('.meta').replaceChildren(...[
+    lane ? el('span', {}, lane) : null,
+    files.length ? el('span', {}, files.length === 1 ? '1 file' : `${files.length} files`) : null,
+    files.length ? counts(sum('added'), sum('removed')) : null,
+    ...facts.map((fact) => el('span', {}, fact)),
+  ].filter(Boolean));
+  page.querySelector('.progress').replaceChildren(...(files.length ? [
+    el('span', {}, `${seen} of ${files.length} viewed`),
+    el('i', { 'aria-hidden': 'true' }, el('b', { style: `width: ${(seen / files.length) * 100}%` })),
+  ] : []));
 }
 
 function applyFilter() {
@@ -418,7 +578,7 @@ function drawFile(file) {
     el('span', { class: 'cut muted' }, file.oldPath ? `from ${file.oldPath}` : file.dir));
   const word = { added: 'New file', deleted: 'Deleted', renamed: 'Renamed' }[file.status];
   file.node = el('section', { class: 'change', 'aria-label': file.path },
-    el('header', {}, file.button, word ? el('span', { class: 'muted' }, word) : null, counts(file.added, file.removed),
+    el('header', {}, file.button, el('span', { class: 'kind' }, word ?? null, counts(file.added, file.removed)),
       el('label', {}, file.box, 'Viewed')),
     file.body);
   file.node.file = file;
@@ -432,6 +592,7 @@ function drawFold(file) {
   file.button.setAttribute('aria-expanded', String(file.open));
   file.node.classList.toggle('closed', !file.open);
   file.node.classList.toggle('seen', file.viewed);
+  file.node.classList.toggle('shows', file.open || Boolean(!file.viewed && file.folded));
   file.drawn = false;
   file.body.style.minHeight = '';
   watcher.unobserve(file.node);
@@ -501,25 +662,33 @@ async function color(file) {
 
 function drawHunks(file) {
   const split = state.view === 'split' && file.added > 0 && file.removed > 0;
-  const out = file.notes.map((note) => el('div', { class: 'note' }, note));
-  for (const hunk of file.hunks) {
-    const node = el('div', { class: 'hunk' });
-    if (hunk.gap > 0 || hunk.section) {
-      const lines = hunk.gap === 1 ? '1 unchanged line' : `${hunk.gap} unchanged lines`;
-      node.append(el('div', { class: 'gap' }, hunk.gap > 0 ? el('span', { style: 'flex: none' }, lines) : null, hunk.section ? el('span', { class: 'cut' }, hunk.section) : null));
-    }
-    if (split) {
-      for (const [left, right] of hunk.pairs) {
-        node.append(el('div', { class: 'pair' }, drawLine(hunk.lines[left], 'old'), drawLine(hunk.lines[right], 'new')));
+  const whole = file.status === 'added' || file.status === 'deleted';
+  // Each side scrolls sideways, and is selected, on its own.
+  const sides = split ? ['old', 'new'] : [null];
+  const panes = sides.map((side, index) => {
+    const lines = el('div', { class: 'lines' });
+    for (const hunk of file.hunks) {
+      const node = el('div', { class: index === 0 ? 'hunk' : null });
+      if (hunk.gap > 0 || hunk.section) {
+        const skipped = hunk.gap === 1 ? '1 unchanged line' : `${hunk.gap} unchanged lines`;
+        node.append(el('div', { class: 'gap' }, index === 0 ? [hunk.gap > 0 ? el('span', {}, skipped) : null, hunk.section ? el('code', {}, hunk.section) : null] : null));
       }
-    } else {
-      for (const line of hunk.lines) {
-        node.append(drawLine(line, line.kind === 'del' ? 'old' : 'new'));
-      }
+      const drawn = side
+        ? hunk.pairs.map((pair) => drawLine(hunk.lines[pair[index]], side))
+        : hunk.lines.map((line) => drawLine(line, line.kind === 'del' ? 'old' : 'new'));
+      node.append(...drawn);
+      lines.append(node);
     }
-    out.push(node);
+    return el('div', { class: 'pane' }, lines);
+  });
+  const scrolled = [...file.body.querySelectorAll('.pane')].map((pane) => pane.scrollLeft);
+  file.body.replaceChildren(
+    ...file.notes.map((note) => el('div', { class: 'note' }, note)),
+    file.hunks.length ? el('div', { class: `sides${split ? ' split' : ''}${whole ? ' whole' : ''}` }, panes) : '');
+  // Colors arrive a moment after the text.
+  if (scrolled.length === panes.length) {
+    panes.forEach((pane, index) => { pane.scrollLeft = scrolled[index]; });
   }
-  file.body.replaceChildren(...out);
 }
 
 function drawLine(line, side) {
@@ -603,7 +772,7 @@ function stepFile(by) {
 
 function stepChange(by) {
   const files = visible().filter((file) => file.open && file.hunks.length);
-  const line = 44 + 8;
+  const line = 45 + 8;
   const from = files.indexOf(current());
   const order = by > 0 ? files.slice(Math.max(from, 0)) : files.slice(0, from + 1).reverse();
   for (const file of order) {
@@ -619,10 +788,14 @@ function stepChange(by) {
 }
 
 function stepSource(by) {
-  const keys = (state.workspace?.rows ?? []).filter((row) => row.readable).map((row) => row.key);
-  const next = keys[keys.indexOf(state.key) + by];
+  // Every row that can be read, with the ones out of sight.
+  const rows = state.items.flatMap((item) => (item.row ? [{ row: item.row, seen: true }]
+    : item.key ? [{ row: item.branch, seen: true }, ...item.rows.map((row) => ({ row, seen: isOpen(item) && (listOf(item) === 'commits' || row.icon === 'uncommitted') }))] : []))
+    .filter(({ row }) => row?.readable);
+  const at = rows.findIndex(({ row }) => row.key === state.key);
+  const next = by > 0 ? rows.slice(at + 1).find((r) => r.seen) : rows.slice(0, Math.max(at, 0)).findLast((r) => r.seen);
   if (next) {
-    select(next);
+    select(next.row.key);
     $('list').querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' });
   }
 }
@@ -739,7 +912,7 @@ function showList(show) {
 
 function setWidth(width) {
   const next = Math.round(Math.min(Math.max(width, 240), 640));
-  localStorage.setItem('width', next);
+  localStorage.setItem('side', next);
   document.documentElement.style.setProperty('--side-width', `${next}px`);
 }
 
@@ -762,6 +935,7 @@ const KEYS = [
   [['Enter'], 'enter', 'Fold or unfold the file', () => { const file = current(); if (file) { fold(file, !file.open); } }],
   [['z'], 'z', 'Fold or unfold every file', foldAll],
   [['/', 't'], '/', 'Filter files', () => { showList(true); $('filter').focus(); $('filter').select(); }],
+  [['c'], 'c', 'List the files or the commits of a branch', () => setList(state.list === 'files' ? 'commits' : 'files')],
   [['s'], 's', 'Side by side or unified', () => setView(state.view === 'split' ? 'unified' : 'split')],
   [['+', '='], '+', 'More lines around changes', () => setContext(1)],
   [['-'], '-', 'Fewer lines around changes', () => setContext(-1)],
@@ -859,14 +1033,11 @@ $('projects').addEventListener('toggle', (event) => {
 });
 $('keys').addEventListener('click', help);
 $('filter').addEventListener('input', filter);
+$('choice').addEventListener('click', (event) => { if (event.target.dataset.list) { setList(event.target.dataset.list); } });
 $('toggle').addEventListener('click', () => showList($('workspace').hidden));
 $('theme').addEventListener('click', () => setTheme(state.theme === 'dark' ? 'light' : 'dark'));
 $('layout').addEventListener('click', (event) => { if (event.target.dataset.view) { setView(event.target.dataset.view); } });
 scroller.addEventListener('scroll', follow, { passive: true });
-page.addEventListener('pointerdown', (event) => {
-  const line = event.target.closest('.pair > .ln');
-  page.dataset.side = line ? (line.nextElementSibling ? '0' : '1') : '';
-});
 $('edge').addEventListener('pointerdown', (event) => {
   event.preventDefault();
   const move = (e) => setWidth(e.clientX);
@@ -895,6 +1066,7 @@ setInterval(check, 2000);
 
 setTheme(state.theme);
 setView(state.view);
-setWidth(Number(kept('width', 344)));
+drawChoice();
+setWidth(Number(kept('side', 320)));
 showList(true);
 start(await ask({ ask: 'start' })).catch((error) => notice(String(error)));

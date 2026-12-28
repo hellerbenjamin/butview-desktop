@@ -9,12 +9,12 @@
 </head>
 <body>
 <header id="bar">
-  <button id="toggle" class="icon" aria-label="Show or hide the workspace" title="Workspace (b)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="M6 3v10"/></svg></button>
-  <button id="repository" popovertarget="projects" title="Switch project (o)"><strong></strong><svg aria-hidden="true" width="10" height="10" viewBox="0 0 12 12"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg></button>
+  <button id="toggle" class="icon" aria-label="Show or hide the workspace" title="Workspace (b)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M6 3v10"/></svg></button>
+  <button id="repository" popovertarget="projects" title="Switch project (o)"><strong></strong><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12"><path d="m3 4.5 3 3 3-3"/></svg></button>
   <button id="star" class="icon star" hidden></button>
   <span id="base"></span>
   <div id="layout" role="group" aria-label="Diff layout"><button data-view="unified" title="s">Unified</button><button data-view="split" title="s">Side by side</button></div>
-  <button id="theme" class="icon"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" class="solid"/></svg></button>
+  <button id="theme" class="icon"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.6"/><path d="M8 2.4a5.6 5.6 0 0 1 0 11.2z" class="solid"/></svg></button>
 </header>
 <div id="projects" popover aria-label="Projects">
   <input id="find" type="search" placeholder="Find a project" aria-label="Find a project" autocomplete="off" spellcheck="false">
@@ -23,6 +23,7 @@
 </div>
 <div id="panes">
   <nav id="workspace" aria-label="Workspace">
+    <div id="choice" role="group" aria-label="What a branch lists"><button data-list="files" title="c">Files</button><button data-list="commits" title="c">Commits</button></div>
     <input id="filter" type="search" placeholder="Filter files" aria-label="Filter files" autocomplete="off" spellcheck="false">
     <div id="list"></div>
     <footer><span><kbd>J</kbd> <kbd>K</kbd> file</span><span><kbd>v</kbd> viewed</span><span><kbd>s</kbd> side by side</span><button id="keys"><kbd>?</kbd> all keys</button></footer>
