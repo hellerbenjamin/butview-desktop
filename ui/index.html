@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>butview</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header id="bar">
+  <button id="toggle" class="icon" aria-label="Show or hide the workspace" title="Workspace (b)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="M6 3v10"/></svg></button>
+  <button id="repository" popovertarget="repositories"><strong></strong><svg aria-hidden="true" width="10" height="10" viewBox="0 0 12 12"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg></button>
+  <span id="base"></span>
+  <div id="layout" role="group" aria-label="Diff layout"><button data-view="unified" title="s">Unified</button><button data-view="split" title="s">Side by side</button></div>
+  <button id="theme" class="icon"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" class="solid"/></svg></button>
+</header>
+<div id="repositories" popover></div>
+<div id="panes">
+  <nav id="workspace" aria-label="Workspace">
+    <input id="filter" type="search" placeholder="Filter files" aria-label="Filter files" autocomplete="off" spellcheck="false">
+    <div id="list"></div>
+    <footer><span><kbd>J</kbd> <kbd>K</kbd> file</span><span><kbd>v</kbd> viewed</span><span><kbd>s</kbd> side by side</span><button id="keys"><kbd>?</kbd> all keys</button></footer>
+  </nav>
+  <div id="edge" aria-hidden="true"></div>
+  <main id="diff" tabindex="-1"><div id="page"></div></main>
+</div>
+<p id="notice" role="status"></p>
+<dialog id="help" aria-label="Keys"></dialog>
+</body>
+</html>

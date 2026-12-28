@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "The window only talks to butview itself",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
