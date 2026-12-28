@@ -3,8 +3,12 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::path::PathBuf;
-use std::process::ExitCode;
+mod install;
+
+use std::io::IsTerminal;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
 use std::sync::{Mutex, PoisonError};
 
 use butview_core::reader::{Reader, Request};
@@ -16,9 +20,16 @@ use tauri_plugin_dialog::DialogExt;
 const USAGE: &str = "\
 Read the diffs of a GitButler workspace in a window. Never changes anything.
 
-Usage: butview-desktop [FOLDER]
+Usage: butview-desktop [OPTIONS] [FOLDER]
 
-Opens the repository in this folder, or else the one opened last.
+Opens the repository in this folder, or in the one you are in, or else the one
+opened last.
+
+Options:
+      --install   Add butview to your applications, and bv as a short command
+      --wait      Stay in the terminal until the window is closed
+  -h, --help      Show this help
+  -V, --version   Show the version
 ";
 
 /// Runs outside the main thread, so reading never freezes the window.
@@ -54,37 +65,68 @@ fn pick(app: AppHandle) -> Option<PathBuf> {
         .ok()
 }
 
+/// Starts again without the terminal, which then has its prompt back.
+fn detach(root: Option<&Path>) -> std::io::Result<()> {
+    // The real path, not the short name: the window gets its icon by it.
+    Command::new(std::env::current_exe()?)
+        .arg("--wait")
+        .args(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map(|_| ())
+}
+
 fn main() -> ExitCode {
-    let mut reader = Reader::new(state_dir());
-    match std::env::args_os().nth(1) {
-        Some(arg) if arg == "-h" || arg == "--help" => {
-            print!("{USAGE}");
-            return ExitCode::SUCCESS;
+    match start() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("butview-desktop: {error}");
+            ExitCode::FAILURE
         }
-        Some(arg) if arg == "-V" || arg == "--version" => {
-            println!("butview-desktop {}", env!("CARGO_PKG_VERSION"));
-            return ExitCode::SUCCESS;
-        }
-        Some(folder) => {
-            if let Err(error) = reader.open(folder.as_ref()) {
-                eprintln!("butview-desktop: {error}");
-                return ExitCode::FAILURE;
+    }
+}
+
+fn start() -> Result<(), String> {
+    let mut folder: Option<PathBuf> = None;
+    let mut wait = false;
+    for arg in std::env::args_os().skip(1) {
+        match arg.to_str() {
+            Some("-h" | "--help") => {
+                print!("{USAGE}");
+                return Ok(());
             }
+            Some("-V" | "--version") => {
+                println!("butview-desktop {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            Some("--install") => return install::install(),
+            Some("--wait") => wait = true,
+            Some(option) if option.starts_with('-') => {
+                return Err(format!("unknown option {option}, see --help"));
+            }
+            _ if folder.is_some() => return Err("only one folder at a time".into()),
+            _ => folder = Some(arg.into()),
         }
+    }
+    let mut reader = Reader::new(state_dir());
+    match folder {
+        Some(folder) => reader.open(&folder)?,
         None => {
             if reader.open(".".as_ref()).is_err() {
                 reader.open_latest();
             }
         }
     }
-    let result = tauri::Builder::default()
+    if !wait && std::io::stderr().is_terminal() {
+        return detach(reader.root()).map_err(|e| e.to_string());
+    }
+    tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(reader))
         .invoke_handler(tauri::generate_handler![ask, pick])
-        .run(tauri::generate_context!());
-    if let Err(error) = result {
-        eprintln!("butview-desktop: {error}");
-        return ExitCode::FAILURE;
-    }
-    ExitCode::SUCCESS
+        .run(tauri::generate_context!())
+        .map_err(|e| e.to_string())
 }

@@ -17,6 +17,7 @@ const page = $('page');
 const kept = (name, fallback) => localStorage.getItem(name) ?? fallback;
 const state = {
   repository: null,
+  projects: [],
   workspace: null,
   /** The diff on screen, and the key of the row it belongs to. */
   diff: null,
@@ -77,18 +78,23 @@ const narrow = () => innerWidth <= NARROW;
 
 // Repositories
 
-async function start(answer) {
+/** The answer to anything that changes the list of projects. */
+function known(answer) {
   state.repository = answer.repository;
+  state.projects = answer.projects;
+  $('repository').firstElementChild.textContent = answer.repository?.name ?? 'Open a project';
+  $('star').hidden = !answer.repository;
+  if (answer.repository) {
+    drawStar($('star'), answer.repository);
+  }
+  drawProjects();
+}
+
+async function start(answer) {
   state.workspace = null;
   state.diff = null;
   state.key = null;
-  $('repository').firstElementChild.textContent = answer.repository?.name ?? 'Open a repository';
-  $('repository').title = answer.repository?.short ?? '';
-  $('repositories').replaceChildren(
-    ...answer.recent.filter((r) => r.path !== answer.repository?.path).map((r) =>
-      el('button', { onclick: () => open(r.path) }, el('strong', {}, r.name), el('span', { class: 'cut muted' }, r.short))),
-    answer.recent.length > (answer.repository ? 1 : 0) ? el('hr') : '',
-    el('button', { onclick: pick }, 'Open folder…'));
+  known(answer);
   if (answer.repository) {
     await refresh();
     return;
@@ -96,22 +102,85 @@ async function start(answer) {
   $('base').textContent = '';
   $('list').replaceChildren();
   page.replaceChildren(el('div', { class: 'intro' }, el('div', {},
-    el('h1', {}, 'Open a repository'),
+    el('h1', {}, 'Open a project'),
     el('p', {}, 'Pick a folder with a git repository in it. With a GitButler workspace you see its branches, commits and worktrees.'),
-    el('p', {}, el('button', { class: 'row', style: 'width: auto; background: var(--on)', onclick: pick }, 'Open folder…')))));
+    el('p', {}, el('button', { class: 'action', onclick: pick }, 'Open folder…')))));
+}
+
+function drawStar(button, project) {
+  button.setAttribute('aria-pressed', String(project.favorite));
+  button.setAttribute('aria-label', `Favorite ${project.name}`);
+  button.title = project.favorite ? 'Remove from favorites' : 'Add to favorites';
+  button.innerHTML = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><path d="m8 1.8 1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z"/></svg>';
+}
+
+function ago(seconds) {
+  const passed = Date.now() / 1000 - seconds;
+  const format = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
+  for (const [unit, size] of [['year', 31536000], ['month', 2592000], ['week', 604800], ['day', 86400], ['hour', 3600], ['minute', 60]]) {
+    if (passed >= size) {
+      return format.format(-Math.floor(passed / size), unit);
+    }
+  }
+  return 'just now';
+}
+
+function drawProjects() {
+  const words = $('find').value.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = (state.projects ?? []).filter((project) => words.every((word) => project.short.toLowerCase().includes(word)));
+  const byName = (a, b) => a.name.localeCompare(b.name);
+  const section = (title, projects) => (projects.length ? [el('h2', {}, title), ...projects.map(drawProject)] : []);
+  $('find').hidden = (state.projects ?? []).length < 6;
+  $('known').replaceChildren(
+    ...section('Favorites', found.filter((p) => p.favorite).sort(byName)),
+    ...section('History', found.filter((p) => !p.favorite)),
+    found.length || !words.length ? '' : el('p', { class: 'muted' }, 'No project matches'));
+}
+
+function drawProject(project) {
+  const star = el('button', { class: 'icon star', onclick: () => favorite(project) });
+  drawStar(star, project);
+  const current = project.path === state.repository?.path;
+  return el('div', { class: 'project' },
+    el('button', { class: 'go', title: project.path, 'aria-current': current ? 'true' : null, onclick: () => open(project.path) },
+      el('strong', {}, project.name), el('span', { class: 'cut muted' }, project.short), el('span', { class: 'muted' }, ago(project.opened))),
+    star,
+    el('button', { class: 'icon', title: 'Remove from this list', 'aria-label': `Remove ${project.name} from this list`, onclick: () => forget(project) }, '×'));
+}
+
+async function favorite(project) {
+  try {
+    known(await ask({ ask: 'favorite', path: project.path, favorite: !project.favorite }));
+  } catch (error) {
+    notice(String(error));
+  }
+}
+
+async function forget(project) {
+  try {
+    known(await ask({ ask: 'forget', path: project.path }));
+  } catch (error) {
+    notice(String(error));
+  }
 }
 
 async function open(path) {
-  $('repositories').hidePopover?.();
+  $('projects').hidePopover();
+  scroller.focus();
+  if (path === state.repository?.path) {
+    return;
+  }
   try {
-    await start(await ask({ ask: 'open', path }));
+    // After what is being read now, so its answer is not shown as this one's.
+    const answer = await inTurnAnswer(() => ask({ ask: 'open', path }));
+    await start(answer);
   } catch (error) {
     notice(String(error));
   }
 }
 
 async function pick() {
-  $('repositories').hidePopover?.();
+  $('projects').hidePopover();
   const path = await tauri?.invoke('pick');
   if (path) {
     await open(path);
@@ -125,6 +194,13 @@ let queue = Promise.resolve();
 function inTurn(work) {
   queue = queue.then(work).catch((error) => notice(String(error)));
   return queue;
+}
+
+/** The same, for work whose answer or error is wanted. */
+function inTurnAnswer(work) {
+  const answer = queue.then(work);
+  queue = answer.catch(() => {});
+  return answer;
 }
 
 function refresh() {
@@ -586,7 +662,8 @@ async function mark(file, viewed) {
 
 async function markAndGo() {
   const file = current();
-  if (!file) {
+  // While another diff is being read, this is still the one before.
+  if (!file || state.diff.key !== state.key) {
     return;
   }
   const viewed = !file.viewed;
@@ -686,6 +763,7 @@ const KEYS = [
   [['+', '='], '+', 'More lines around changes', () => setContext(1)],
   [['-'], '-', 'Fewer lines around changes', () => setContext(-1)],
   [['w'], 'w', 'Hide or show whitespace changes', setWhitespace],
+  [['o'], 'o', 'Switch project', () => $('projects').togglePopover()],
   [['b'], 'b', 'Hide or show the workspace', () => showList($('workspace').hidden)],
   [['>'], '>', 'Wider workspace', () => setWidth($('workspace').offsetWidth + 24)],
   [['<'], '<', 'Narrower workspace', () => setWidth($('workspace').offsetWidth - 24)],
@@ -718,6 +796,22 @@ addEventListener('keydown', (event) => {
     }
     return;
   }
+  if ($('projects').matches(':popover-open')) {
+    // Escape closes it by itself.
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const rows = [...$('projects').querySelectorAll('.go, #pick')];
+      const at = rows.indexOf(document.activeElement) + (event.key === 'ArrowDown' ? 1 : -1);
+      rows[Math.min(Math.max(at, 0), rows.length - 1)].focus();
+    } else if (event.key === 'Enter' && target === $('find')) {
+      // Closing gives the focus back, and the button that gets it would be pressed.
+      event.preventDefault();
+      $('projects').querySelector('.go')?.click();
+    } else if (event.key === 'o' && target !== $('find')) {
+      $('projects').hidePopover();
+    }
+    return;
+  }
   if ($('help').open && event.key !== '?') {
     return;
   }
@@ -731,7 +825,7 @@ addEventListener('keydown', (event) => {
     return;
   }
   const action = KEYS.find(([keys]) => keys.includes(event.key))?.[3];
-  if (action && (state.diff || action === help)) {
+  if (action && (state.diff || event.key === '?' || event.key === 'o')) {
     event.preventDefault();
     action();
   }
@@ -750,6 +844,16 @@ function filter() {
 
 $('help').append(el('h2', {}, 'Keys'), el('dl', {}, KEYS.flatMap(([, key, text]) => [el('dt', {}, key), el('dd', {}, text)])));
 $('help').addEventListener('click', (event) => { if (event.target === $('help')) { $('help').close(); } });
+$('star').addEventListener('click', () => favorite(state.repository));
+$('pick').addEventListener('click', pick);
+$('find').addEventListener('input', drawProjects);
+$('projects').addEventListener('toggle', (event) => {
+  if (event.newState === 'open') {
+    $('find').value = '';
+    drawProjects();
+    ($('find').hidden ? $('projects').querySelector('.go, #pick') : $('find')).focus();
+  }
+});
 $('keys').addEventListener('click', help);
 $('filter').addEventListener('input', filter);
 $('toggle').addEventListener('click', () => showList($('workspace').hidden));
