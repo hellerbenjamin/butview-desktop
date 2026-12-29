@@ -9,7 +9,7 @@
   --text: #eaeef1; --muted: #abb6c0; --accent: #94b8ff;
   --add: #7fdba6; --del: #ffaba6; --mod: #e6b566;
   --add-bg: rgba(80, 200, 130, .11); --del-bg: rgba(255, 105, 97, .11);
-  --add-word: rgba(80, 200, 130, .28); --del-word: rgba(255, 105, 97, .30);
+  --add-word: rgba(80, 200, 130, .28); --del-word: rgba(255, 105, 97, .30); --mod-word: rgba(230, 181, 102, .20);
   --keyword: #c9a6f5; --string: #a9d6a0;
   --code: 'JetBrains Mono', ui-monospace, monospace;
   color-scheme: dark;
@@ -18,7 +18,7 @@
   --bg: #f6f7f8; --side: #eff1f3; --panel: #fff; --line: #dce0e4; --hover: #e6e9ec; --sel: #dae4f5;
   --text: #1b2228; --muted: #59646e; --accent: #2a5bc7;
   --add: #1a7440; --del: #b3322b; --mod: #8a5a00;
-  --add-bg: #e8f6ed; --del-bg: #fdecea; --add-word: #b9e6c9; --del-word: #f8c6c1;
+  --add-bg: #e8f6ed; --del-bg: #fdecea; --add-word: #b9e6c9; --del-word: #f8c6c1; --mod-word: #f6e6c4;
   --keyword: #7a3db8; --string: #2c6e2f;
   color-scheme: light;
 }
@@ -182,6 +182,9 @@ h1 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; letter-spa
 .c { color: var(--muted); }
 .add .word { background: var(--add-word); }
 .del .word { background: var(--del-word); }
+/* Only indented: quiet, so it does not look like new code. */
+.indent .sg { color: var(--mod); }
+.indent .word { background: var(--mod-word); }
 
 #notice { position: fixed; right: 20px; bottom: 20px; z-index: 4; max-width: 60ch; margin: 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 #notice:empty { display: none; }

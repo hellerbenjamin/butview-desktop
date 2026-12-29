@@ -8,6 +8,7 @@ use std::thread;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use similar::{Algorithm, DiffOp, capture_diff_slices};
 
 use crate::projects::{Project, Projects};
 use crate::pulls;
@@ -106,6 +107,9 @@ struct LineView<'a> {
     kind: &'static str,
     old: Option<u32>,
     new: Option<u32>,
+    /// The indentation before, when that is all that changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    was: Option<&'a str>,
     /// Text, what it is, and whether it is what changed.
     parts: Vec<(&'a str, Class, bool)>,
 }
@@ -626,20 +630,124 @@ fn hunks<'a>(file: &'a FileDiff, colors: &FileColors<Class>) -> Vec<HunkView<'a>
                 .rev()
                 .find_map(|line| line.old)
                 .unwrap_or(read);
-            let marks = diff::emphasis(&hunk.lines);
+            let rows = rows(&hunk.lines);
+            let lines: Vec<Line> = rows.iter().map(Row::line).collect();
+            let marks = diff::emphasis(&lines);
             HunkView {
                 gap,
                 section: &hunk.section,
-                lines: hunk
-                    .lines
+                lines: rows
                     .iter()
                     .zip(&marks)
-                    .map(|(line, marks)| line_view(line, marks, colors))
+                    .map(|(row, marks)| match row {
+                        Row::Line(line) => line_view(line, marks, colors),
+                        Row::Indented(old, new) => {
+                            let indent = 0..indentation(&new.text).len();
+                            LineView {
+                                kind: "indent",
+                                old: old.old,
+                                was: Some(indentation(&old.text)),
+                                ..line_view(new, std::slice::from_ref(&indent), colors)
+                            }
+                        }
+                    })
                     .collect(),
-                pairs: diff::pair_lines(&hunk.lines),
+                pairs: diff::pair_lines(&lines),
             }
         })
         .collect()
+}
+
+/// More lines than this on both sides are not searched for indented ones.
+const LARGE_CHANGE: usize = 2000;
+
+/// One line of a hunk as it is shown.
+enum Row<'a> {
+    Line(&'a Line),
+    /// Removed and added again with only its indentation changed.
+    Indented(&'a Line, &'a Line),
+}
+
+impl Row<'_> {
+    /// An indented line counts as unchanged, so the lines around it are only
+    /// compared with each other.
+    fn line(&self) -> Line {
+        match self {
+            Row::Line(line) => (*line).clone(),
+            Row::Indented(old, new) => Line {
+                kind: Kind::Context,
+                old: old.old,
+                ..(*new).clone()
+            },
+        }
+    }
+}
+
+fn indentation(text: &str) -> &str {
+    &text[..text.len() - text.trim_start().len()]
+}
+
+/// Joins the lines that were only indented, as when code is wrapped in a block,
+/// so what really changed stands out.
+fn rows(lines: &[Line]) -> Vec<Row<'_>> {
+    let mut rows = Vec::with_capacity(lines.len());
+    let mut rest = lines;
+    while let Some(first) = rest.first() {
+        if first.kind == Kind::Context {
+            rows.push(Row::Line(first));
+            rest = &rest[1..];
+            continue;
+        }
+        let run = |lines: &[Line], kind| lines.iter().take_while(|l| l.kind == kind).count();
+        let (old, after) = rest.split_at(run(rest, Kind::Del));
+        let (new, after) = after.split_at(run(after, Kind::Add));
+        rest = after;
+        let (mut i, mut j) = (0, 0);
+        for (a, b) in indented(old, new) {
+            rows.extend(old[i..a].iter().chain(&new[j..b]).map(Row::Line));
+            rows.push(Row::Indented(&old[a], &new[b]));
+            (i, j) = (a + 1, b + 1);
+        }
+        rows.extend(old[i..].iter().chain(&new[j..]).map(Row::Line));
+    }
+    rows
+}
+
+/// Which removed line is which added line with other indentation, in order.
+fn indented(old: &[Line], new: &[Line]) -> Vec<(usize, usize)> {
+    if old.len().min(new.len()) > LARGE_CHANGE {
+        return Vec::new();
+    }
+    let text = |lines: &[Line]| -> Vec<String> {
+        lines.iter().map(|l| l.text.trim_start().into()).collect()
+    };
+    let (a, b) = (text(old), text(new));
+    let mut found = Vec::new();
+    for op in capture_diff_slices(Algorithm::Myers, &a, &b) {
+        let DiffOp::Equal {
+            old_index,
+            new_index,
+            len,
+        } = op
+        else {
+            continue;
+        };
+        // A lone bracket is found anywhere, and says nothing.
+        if !a[old_index..old_index + len]
+            .iter()
+            .any(|text| text.contains(char::is_alphanumeric))
+        {
+            continue;
+        }
+        found.extend(
+            (0..len)
+                .map(|n| (old_index + n, new_index + n))
+                // The same text again differs in a way that is not shown, like
+                // the end of the file. Blank lines have no indentation.
+                .filter(|&(i, j)| old[i].text != new[j].text && !a[i].is_empty()),
+        );
+    }
+    found
 }
 
 fn line_view<'a>(
@@ -657,6 +765,7 @@ fn line_view<'a>(
         kind,
         old: line.old,
         new: line.new,
+        was: None,
         parts: diff::pieces(&(0..line.text.len()), colors, marks, Class::Plain)
             .into_iter()
             .map(|(bytes, class, marked)| (&line.text[bytes], class, marked))
@@ -858,6 +967,64 @@ mod tests {
             .map(|h| h.gap)
             .collect();
         assert_eq!(gaps, [4, 13]);
+    }
+
+    /// Each line as its kind, its numbers and its text.
+    fn shown(changes: &str) -> Vec<String> {
+        let patch = format!("diff --git a/a b/a\n--- a/a\n+++ b/a\n{changes}");
+        let file = diff::parse(&patch).remove(0);
+        let hunks = hunks(&file, &FileColors::default());
+        let lines = hunks[0].lines.iter().map(|line| {
+            let text: String = line.parts.iter().map(|part| part.0).collect();
+            let number = |n: Option<u32>| n.map_or("-".into(), |n| n.to_string());
+            let (old, new) = (number(line.old), number(line.new));
+            format!("{} {old} {new} {text}", line.kind)
+        });
+        lines.collect()
+    }
+
+    #[test]
+    fn shows_a_line_that_was_only_indented_once() {
+        assert_eq!(
+            shown(
+                "@@ -1,3 +1,5 @@\n-one();\n-two(1);\n+group(() => {\n+  one();\n+  two(2);\n+});\n end\n"
+            ),
+            [
+                "add - 1 group(() => {",
+                "indent 1 2   one();",
+                "del 2 - two(1);",
+                "add - 3   two(2);",
+                "add - 4 });",
+                "same 3 5 end",
+            ]
+        );
+    }
+
+    #[test]
+    fn marks_the_indentation_and_keeps_the_one_before() {
+        let patch = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-  one();\n+    one();\n";
+        let file = diff::parse(patch).remove(0);
+        let view = json!(hunks(&file, &FileColors::default()));
+        let line = &view[0]["lines"][0];
+        assert_eq!(line["was"], "  ");
+        assert_eq!(
+            line["parts"],
+            json!([["    ", "", true], ["one();", "", false]])
+        );
+        assert_eq!(view[0]["pairs"], json!([[0, 0]]));
+    }
+
+    #[test]
+    fn other_changes_are_not_taken_for_indentation() {
+        // A lone bracket, a missing end of line, and spaces inside a line.
+        for changes in [
+            "@@ -1,2 +1,2 @@\n-one\n-}\n+two\n+  }\n",
+            "@@ -1 +1 @@\n-one\n\\ No newline at end of file\n+one\n",
+            "@@ -1 +1 @@\n-a b\n+  a  b\n",
+        ] {
+            let lines = shown(changes);
+            assert!(!lines.iter().any(|l| l.starts_with("indent")), "{lines:?}");
+        }
     }
 
     #[test]

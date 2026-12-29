@@ -29,7 +29,7 @@ The name of a branch shows its whole diff, with its changed files listed below i
 
 Pull request numbers come from GitButler, or in any other repository on GitHub from the [`gh`](https://cli.github.com) command when you are signed in to it: green for open, purple for merged, red for closed.
 
-It reads the repository again when a file is saved or a branch moves. Commit messages are shown as text above their diff. Viewed marks and the list of projects are kept in `~/.local/state/butview`, outside your repository.
+It reads the repository again when a file is saved or a branch moves. Commit messages are shown as text above their diff. A line that was only indented is shown once, with an arrow, instead of as removed and added. Viewed marks and the list of projects are kept in `~/.local/state/butview`, outside your repository.
 
 ## Code
 

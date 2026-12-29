@@ -732,13 +732,19 @@ function drawLine(line, side) {
     return el('div', { class: 'ln none' });
   }
   const code = el('span', { class: 'cd' });
-  for (const [text, kind, changed] of line.parts) {
+  const indented = line.kind === 'indent';
+  const before = indented && side === 'old';
+  // The marked part of an indented line is its new indentation.
+  const parts = before ? [[line.was, '', false], ...line.parts.filter((part) => !part[2])] : line.parts;
+  for (const [text, kind, changed] of parts) {
     const name = `${kind}${changed ? ' word' : ''}`.trim();
     code.append(name ? el('span', { class: name }, text) : text);
   }
-  return el('div', { class: `ln ${line.kind}` },
+  const deeper = indented && line.parts.reduce((length, part) => length + (part[2] ? part[0].length : 0), 0) > line.was.length;
+  const signs = { add: '+', del: '−', same: '', indent: before ? '' : deeper ? '→' : '←' };
+  return el('div', { class: `ln ${line.kind}`, title: indented ? 'Only the indentation changed' : null },
     el('span', { class: 'no' }, String(line[side] ?? '')),
-    el('span', { class: 'sg' }, { add: '+', del: '−', same: '' }[line.kind]),
+    el('span', { class: 'sg' }, signs[line.kind]),
     code);
 }
 
